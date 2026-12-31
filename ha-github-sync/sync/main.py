@@ -7,12 +7,13 @@ Lifecycle:
   3. Enter the sync loop (outbound every sync_interval; inbound when
      mode=bidirectional)
 """
+import fcntl
 import logging
-import os
 import signal
 import sys
 import time
 from types import FrameType
+from typing import TextIO
 
 from .config import load_config
 from .git_ops import GitOps
@@ -49,26 +50,26 @@ def _handle_signal(sig: int, _frame: FrameType | None) -> None:
 # Lock file helpers (prevent overlapping sync runs)
 # ------------------------------------------------------------------
 
-def _acquire_lock() -> bool:
-    if os.path.exists(LOCK_FILE):
-        try:
-            with open(LOCK_FILE, "r") as fh:
-                pid = int(fh.read().strip())
-            os.kill(pid, 0)  # Check if PID is alive
-            return False  # Another instance is running
-        except (ValueError, ProcessLookupError, OSError):
-            pass  # Stale lock – safe to overwrite
+_lock: TextIO | None = None
 
-    with open(LOCK_FILE, "w") as fh:
-        fh.write(str(os.getpid()))
+
+def _acquire_lock() -> bool:
+    global _lock
+    handle = open(LOCK_FILE, "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return False
+    _lock = handle
     return True
 
 
 def _release_lock() -> None:
-    try:
-        os.unlink(LOCK_FILE)
-    except OSError:
-        pass
+    global _lock
+    if _lock is not None:
+        _lock.close()
+        _lock = None
 
 
 # ------------------------------------------------------------------
@@ -81,7 +82,9 @@ def _run_sync_cycle(engine: SyncEngine, mode: str) -> None:
     if mode in ("export", "bidirectional"):
         success, commit, changed, errors = engine.run_outbound()
         if success:
-            if commit:
+            if engine.dry_run:
+                logger.info("Outbound preview: %d changed files", len(changed))
+            elif commit:
                 logger.info(
                     "Outbound complete – commit=%s files=%d", commit[:8], len(changed)
                 )
@@ -89,11 +92,14 @@ def _run_sync_cycle(engine: SyncEngine, mode: str) -> None:
                 logger.info("Outbound complete – no changes")
         else:
             logger.error("Outbound failed: %s", errors)
+            return
 
     if mode == "bidirectional":
         success, changed, errors = engine.run_inbound()
         if success:
-            if changed:
+            if engine.dry_run:
+                logger.info("Inbound preview: %d changed files", len(changed))
+            elif changed:
                 logger.info("Inbound complete – files=%d", len(changed))
             else:
                 logger.info("Inbound complete – no changes")
@@ -121,8 +127,7 @@ def main() -> None:
         sys.exit(1)
 
     logger.info(
-        "Config: repo=%s branch=%s mode=%s interval=%ds dry_run=%s",
-        config.github_repo,
+        "Config: branch=%s mode=%s interval=%ds dry_run=%s",
         config.branch,
         config.mode,
         config.sync_interval,
@@ -158,32 +163,30 @@ def main() -> None:
         validate_on_sync=config.validate_on_sync,
         include_paths=config.include_paths,
         exclude_paths=config.exclude_paths,
+        inbound_paths=config.inbound_paths,
     )
-
-    # ---- Initialise git repo ----------------------------------------
-    try:
-        git.init_or_clone()
-        git.checkout_branch()
-        git.set_gitignore(config.exclude_paths)
-    except Exception as exc:
-        logger.error("Failed to initialise git working copy: %s", exc)
-        sys.exit(1)
 
     logger.info("Ready – entering sync loop (interval=%ds)", config.sync_interval)
 
     # ---- Main sync loop ---------------------------------------------
-    last_sync_time: float = 0.0
+    last_sync_time: float = -float("inf")
     while not _shutdown:
         now = time.monotonic()
         if now - last_sync_time >= config.sync_interval:
             if _acquire_lock():
                 try:
-                    _run_sync_cycle(engine, config.mode)
-                    last_sync_time = time.monotonic()
+                    with git.preview(config.dry_run):
+                        git.init_or_clone()
+                        git.checkout_branch()
+                        _run_sync_cycle(engine, config.mode)
+                except Exception as exc:
+                    logger.error("Sync could not start: %s", exc)
+                    status.set_error(str(exc))
                 finally:
                     _release_lock()
+                    last_sync_time = time.monotonic()
             else:
-                logger.warning("Sync already running (stale lock?), skipping cycle")
+                logger.warning("Sync already running, skipping cycle")
 
         # Sleep in small increments so SIGTERM is handled quickly
         for _ in range(10):

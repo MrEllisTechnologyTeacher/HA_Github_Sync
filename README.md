@@ -11,10 +11,15 @@ configuration to a GitHub repository, enabling agentic editing with
 | Feature | Description |
 |---------|-------------|
 | **Export** | Commits selected HA config files to GitHub on a configurable schedule |
-| **Bidirectional sync** | Optionally applies Copilot-edited changes from GitHub back into HA |
+| **Bidirectional sync** | Applies approved changes to the configured inbound files after validation |
 | **Validation** | YAML syntax checking and secret scanning before every commit/apply |
-| **Safety** | Auto-rollback on validation failure; divergence detection; process lock |
+| **Safety** | Recoverable imports, conflict detection and a process lock |
 | **Copilot-ready** | Structured commits, branch workflow guide, and Copilot instructions |
+
+**Before enabling imports**, review [the upgrade and recovery notes](ha-github-sync/DOCS.md#bidirectional).
+The default import list is limited to automations, scripts and scenes. Validate
+in Home Assistant before reloading. Run `python -m pytest tests/ -v` with
+PyYAML and Git installed to exercise the offline sync suite.
 
 ## Repository layout
 

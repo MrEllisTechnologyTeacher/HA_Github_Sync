@@ -24,6 +24,10 @@ options:
   mode: "export"
   dry_run: false
   validate_on_sync: true
+  inbound_paths:
+    - "automations.yaml"
+    - "scripts.yaml"
+    - "scenes.yaml"
   include_paths:
     - "automations.yaml"
     - "scripts.yaml"
@@ -63,6 +67,8 @@ schema:
   mode: "list(export|bidirectional)"
   dry_run: "bool"
   validate_on_sync: "bool"
+  inbound_paths:
+    - "str"
   include_paths:
     - "str"
   exclude_paths:
