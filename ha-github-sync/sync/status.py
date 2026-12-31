@@ -5,10 +5,11 @@ import os
 from datetime import datetime, timezone
 from typing import List, Optional, cast
 
+from .version import APP_VERSION
+
 logger = logging.getLogger("ha_github_sync.status")
 
 STATUS_FILE = "/data/status.json"
-ADDON_VERSION = "0.1.0"
 
 
 class StatusTracker:
@@ -16,7 +17,7 @@ class StatusTracker:
 
     def __init__(self) -> None:
         self._data: dict[str, object] = {
-            "addon_version": ADDON_VERSION,
+            "addon_version": APP_VERSION,
             "mode": None,
             "last_sync": None,
             "last_commit": None,
@@ -29,6 +30,7 @@ class StatusTracker:
             "errors": [],
         }
         self._load()
+        self._data["addon_version"] = APP_VERSION
 
     def _load(self) -> None:
         if os.path.exists(STATUS_FILE):
@@ -69,6 +71,7 @@ class StatusTracker:
         mode: str,
         errors: List[str],
         unmatched_paths: Optional[List[str]] = None,
+        skipped_paths: Optional[List[str]] = None,
     ) -> None:
         self._data.update(
             {
@@ -77,6 +80,8 @@ class StatusTracker:
                 "last_commit_message": message,
                 "changed_files": changed_files,
                 "unmatched_paths": unmatched_paths or [],
+                "skipped_paths": skipped_paths or [],
+                "ha_config_check": "not_run",
                 "validation_result": validation_result,
                 "apply_result": apply_result,
                 "conflict_state": conflict_state,

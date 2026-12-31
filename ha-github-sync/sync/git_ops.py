@@ -1,9 +1,14 @@
 """Git operations wrapper using subprocess calls to the system git binary."""
 import logging
 import os
+import re
+import shutil
 import subprocess
-from typing import List, Optional
-from urllib.parse import urlparse, urlunparse
+import tempfile
+from contextlib import contextmanager
+from collections.abc import Iterator
+from typing import Optional
+from urllib.parse import urlsplit
 
 logger = logging.getLogger("ha_github_sync.git")
 
@@ -29,15 +34,36 @@ class GitOps:
         self.author_name = author_name
         self.author_email = author_email
 
-        # Build authenticated HTTPS URL (token embedded)
-        if not repo_url.startswith("http"):
-            repo_url = f"https://{repo_url}"
-        parsed = urlparse(repo_url)
-        self._authenticated_url = urlunparse(
-            parsed._replace(netloc=f"x-access-token:{token}@{parsed.netloc}")
-        )
-        # Safe display URL (no token)
-        self._display_url = urlunparse(parsed._replace(netloc=parsed.netloc))
+        if "://" not in repo_url:
+            repo_url = "https://" + repo_url
+        parsed = urlsplit(repo_url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.query or parsed.fragment or not parsed.path.strip("/")
+                or any(c.isspace() for c in repo_url)):
+            raise GitError("Use a credential-free HTTPS repository URL")
+        if not branch or branch.startswith("-"):
+            raise GitError("Invalid branch name")
+        self.url = repo_url
+        self._token = token
+
+    def _auth(self) -> dict[str, str]:
+        # Git reads these settings from this process only. Limit the helper to
+        # the configured URL and disable inherited persistent credential stores.
+        return {
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "credential.helper",
+            "GIT_CONFIG_VALUE_0": "",
+            "GIT_CONFIG_KEY_1": f"credential.{self.url}.helper",
+            "GIT_CONFIG_VALUE_1": (
+                '!f() { if test "$1" = get; then '
+                'printf "%s\\n" "username=x-access-token" "password=$HA_SYNC_TOKEN"; fi; }; f'
+            ),
+            "HA_SYNC_TOKEN": self._token,
+        }
+
+    def _redact(self, message: str) -> str:
+        message = re.sub(r"https?://[^/\s]*@", "https://[redacted]@", message)
+        return message.replace(self._token, "[redacted]") if self._token else message
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -57,10 +83,11 @@ class GitOps:
 
     def _run(
         self,
-        args: List[str],
+        args: list[str],
         cwd: Optional[str] = None,
         check: bool = True,
         env_extra: Optional[dict[str, str]] = None,
+        stdin: Optional[str] = None,
     ) -> subprocess.CompletedProcess[str]:
         try:
             result = subprocess.run(
@@ -68,16 +95,17 @@ class GitOps:
                 cwd=cwd or self.repo_dir,
                 env=self._env(env_extra),
                 capture_output=True,
+                input=stdin,
                 text=True,
+                timeout=120,
             )
+        except subprocess.TimeoutExpired as exc:
+            raise GitError(f"git {args[0]} timed out") from exc
         except FileNotFoundError:
             raise GitError("git executable not found – ensure git is installed in the container")
 
         if check and result.returncode != 0:
-            stderr = result.stderr.strip()
-            # Scrub token from error messages before logging
-            if self._authenticated_url:
-                stderr = stderr.replace(self._authenticated_url, self._display_url)
+            stderr = self._redact(result.stderr.strip())
             if "403" in stderr or "Write access to repository not granted" in stderr:
                 stderr += (
                     "\nHint: your GitHub token may lack 'repo' write scope, or may not "
@@ -98,119 +126,111 @@ class GitOps:
         Ensure the local working-copy repository exists.
 
         If the repo dir already contains a .git directory the remote URL is
-        updated to reflect the current token.  Otherwise the remote is cloned;
-        if the clone fails (empty repo, branch not found, etc.) a fresh local
-        repo is initialised instead.
+        updated to remove any embedded credentials. Otherwise the remote is cloned;
+        only an empty remote is initialized without a clone.
 
         Returns True when the repo was newly created/cloned.
         """
-        git_dir = os.path.join(self.repo_dir, ".git")
-        if os.path.exists(git_dir):
-            logger.info("Using existing local repo at %s", self.repo_dir)
-            self._run(["remote", "set-url", "origin", self._authenticated_url])
+        parent = os.path.dirname(self.repo_dir)
+        os.makedirs(parent, exist_ok=True)
+        self._run(["check-ref-format", "--branch", self.branch], cwd=parent)
+        if os.path.isdir(os.path.join(self.repo_dir, ".git")):
+            # Replace the legacy URL, including any separate push URL.
+            self._run(["config", "--replace-all", "remote.origin.url", self.url])
+            result = self._run(["config", "--unset-all", "remote.origin.pushurl"], check=False)
+            if result.returncode not in (0, 5):
+                raise GitError("Could not clear the previous push URL")
             return False
 
-        os.makedirs(self.repo_dir, exist_ok=True)
-
-        # Attempt clone
-        clone_result = subprocess.run(
-            ["git", "clone", "--branch", self.branch, "--depth", "1",
-             self._authenticated_url, self.repo_dir],
-            capture_output=True,
-            text=True,
-            env=self._env(),
-        )
-        if clone_result.returncode == 0:
-            logger.info("Cloned %s (branch: %s)", self._display_url, self.branch)
-            return True
-
-        # Clone failed (empty repo, branch not yet created, etc.) – init fresh
-        logger.info(
-            "Clone failed (%s), initialising new local repo",
-            clone_result.stderr.strip()[:120],
-        )
-        self._run(["init", f"--initial-branch={self.branch}"], cwd=self.repo_dir)
-        self._run(["remote", "add", "origin", self._authenticated_url], cwd=self.repo_dir)
+        refs = self._run(["ls-remote", "--heads", self.url], cwd=parent,
+                         env_extra=self._auth()).stdout
+        if refs:
+            self._run(["clone", "--branch", self.branch, "--single-branch",
+                       self.url, self.repo_dir], cwd=parent, env_extra=self._auth())
+        else:
+            self._run(["init", "-b", self.branch, self.repo_dir], cwd=parent)
+            self._run(["remote", "add", "origin", self.url])
         return True
 
     def checkout_branch(self) -> None:
-        """Switch to the target branch, creating it if it does not exist locally."""
-        local_branches = self._run(["branch", "--list", self.branch]).stdout.strip()
-        if local_branches:
-            self._run(["checkout", self.branch])
+        """Do not silently create an unrelated history on a branch typo."""
+        if self._run(["symbolic-ref", "--short", "HEAD"]).stdout.strip() == self.branch:
             return
+        self.fetch()
+        self._run(["checkout", self.branch])
 
-        # Fetch to discover remote branches
-        self._run(["fetch", "origin"], check=False)
+    def revision(self, ref: str) -> Optional[str]:
+        result = self._run(["rev-parse", "--verify", "--quiet", ref], check=False)
+        if result.returncode not in (0, 1):
+            raise GitError("Could not read Git revision")
+        return result.stdout.strip() or None
 
-        remote_exists = self._run(
-            ["ls-remote", "--heads", "origin", self.branch], check=False
-        ).stdout.strip()
+    @property
+    def upstream(self) -> str:
+        return f"refs/remotes/origin/{self.branch}"
 
-        if remote_exists:
-            self._run(["checkout", "-b", self.branch, f"origin/{self.branch}"])
-        else:
-            self._run(["checkout", "-b", self.branch])
-
-    # ------------------------------------------------------------------
-    # Status / diff queries
-    # ------------------------------------------------------------------
-
-    def get_status(self) -> List[str]:
-        """Return relative paths of files with uncommitted changes."""
-        result = self._run(["status", "--porcelain"])
-        paths = []
-        for line in result.stdout.splitlines():
-            if line.strip():
-                paths.append(line[3:].strip())
-        return paths
+    def distance(self) -> tuple[int, int]:
+        """Return unpublished and unconsumed commit counts, respectively."""
+        if not self.revision(self.upstream):
+            return (int(bool(self.current_commit())), 0)
+        if not self.current_commit():
+            return (0, 1)
+        counts = self._run(["rev-list", "--left-right", "--count",
+                            f"HEAD...{self.upstream}"]).stdout.split()
+        return int(counts[0]), int(counts[1])
 
     def current_commit(self) -> Optional[str]:
-        result = self._run(["rev-parse", "HEAD"], check=False)
-        return result.stdout.strip() if result.returncode == 0 else None
+        return self.revision("HEAD")
 
-    def has_any_commits(self) -> bool:
-        result = self._run(["log", "--oneline", "-1"], check=False)
-        return result.returncode == 0 and bool(result.stdout.strip())
+    def paths(self, ref: str) -> set[str]:
+        output = self._run(["ls-tree", "-rz", ref]).stdout
+        paths = set()
+        for item in output.split("\0"):
+            if item:
+                info, path = item.split("\t", 1)
+                if not info.startswith(("100644 ", "100755 ")):
+                    raise GitError(f"Unsupported link or submodule: {path}")
+                paths.add(path)
+        return paths
 
-    def get_remote_commits_ahead(self) -> int:
-        """How many commits the remote branch is ahead of the local branch."""
-        result = self._run(
-            ["rev-list", "--count", f"HEAD..origin/{self.branch}"], check=False
-        )
-        if result.returncode != 0:
-            return 0
-        try:
-            return int(result.stdout.strip())
-        except ValueError:
-            return 0
+    def changed_paths(self, base: str, target: str) -> list[str]:
+        result = self._run(["diff", "--name-only", "-z", "--no-renames", base, target])
+        return [name for name in result.stdout.split("\0") if name]
 
-    def get_local_commits_ahead(self) -> int:
-        """How many commits the local branch is ahead of the remote branch."""
-        result = self._run(
-            ["rev-list", "--count", f"origin/{self.branch}..HEAD"], check=False
-        )
-        if result.returncode != 0:
-            return 0
-        try:
-            return int(result.stdout.strip())
-        except ValueError:
-            return 0
+    def export_tree(self, ref: str, target: str) -> None:
+        """Materialize a candidate with a disposable index, leaving HEAD untouched."""
+        env = {"GIT_INDEX_FILE": os.path.join(target, ".candidate-index")}
+        self._run(["read-tree", ref], env_extra=env)
+        self._run(["checkout-index", "--all", f"--prefix={target}/"], env_extra=env)
+        os.unlink(env["GIT_INDEX_FILE"])
 
-    def is_diverged(self) -> bool:
-        """True when both local and remote have commits the other lacks."""
-        return self.get_remote_commits_ahead() > 0 and self.get_local_commits_ahead() > 0
+    def ignored(self, names: list[str]) -> set[str]:
+        if not names:
+            return set()
+        result = self._run(["check-ignore", "-z", "--stdin"], check=False,
+                           stdin="\0".join(names) + "\0")
+        if result.returncode not in (0, 1):
+            raise GitError("Could not check ignored files")
+        return set(result.stdout.split("\0"))
 
-    def get_changed_files_since(self, base_commit: str) -> List[str]:
-        result = self._run(["diff", "--name-only", base_commit, "HEAD"])
-        return [f for f in result.stdout.splitlines() if f.strip()]
+    def stage(self, paths: list[str]) -> None:
+        self._run(["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                  stdin="\0".join(paths) + "\0")
 
-    # ------------------------------------------------------------------
-    # Write operations
-    # ------------------------------------------------------------------
-
-    def stage_all(self) -> None:
-        self._run(["add", "-A"])
+    def discard_failed_export(self, base: Optional[str], paths: list[str]) -> None:
+        """Undo only writes made in a previously clean private checkout."""
+        if self.current_commit() != base:
+            return
+        original = self.paths(base) if base else set()
+        if base:
+            self._run(["restore", "--source=HEAD", "--staged", "--worktree", "--", "."])
+        else:
+            self._run(["read-tree", "--empty"])
+        for name in paths:
+            if name not in original:
+                path = os.path.join(self.repo_dir, name)
+                if os.path.isfile(path):
+                    os.unlink(path)
 
     def commit(self, message: str) -> str:
         """Commit all staged changes and return the new commit hash."""
@@ -221,26 +241,43 @@ class GitOps:
         args = ["push", "origin", self.branch]
         if dry_run:
             args.append("--dry-run")
-        self._run(args)
+        self._run(args, env_extra=self._auth())
         verb = "Dry-run push" if dry_run else "Pushed"
-        logger.info("%s to %s (branch: %s)", verb, self._display_url, self.branch)
+        logger.info("%s to %s (branch: %s)", verb, self.url, self.branch)
 
     def fetch(self) -> None:
-        self._run(["fetch", "origin"])
+        self._run(["fetch", "--prune", "origin"], env_extra=self._auth())
 
     def fast_forward_merge(self) -> None:
         """Merge the remote branch into the local branch using fast-forward only."""
-        self._run(["merge", "--ff-only", f"origin/{self.branch}"])
+        self._run(["merge", "--ff-only", self.upstream])
 
     def backup_branch(self, backup_name: str) -> None:
         """Create or update a local backup branch pointing at the current HEAD."""
         self._run(["branch", "-f", backup_name, "HEAD"])
 
-    def reset_to(self, commit: str) -> None:
-        """Hard-reset the working tree and index to a specific commit."""
-        self._run(["reset", "--hard", commit])
+    def clean(self) -> bool:
+        return not self._run(["--no-optional-locks", "status", "--porcelain",
+                              "--untracked-files=normal"]).stdout
 
-    def set_gitignore(self, patterns: List[str]) -> None:
+    @contextmanager
+    def preview(self, enabled: bool) -> Iterator[None]:
+        """Fetch and validate previews in a separate checkout, including Git metadata."""
+        if not enabled:
+            yield
+            return
+        original = self.repo_dir
+        with tempfile.TemporaryDirectory() as temp:
+            preview = os.path.join(temp, "repo")
+            if os.path.isdir(original):
+                shutil.copytree(original, preview, symlinks=True)
+            self.repo_dir = preview
+            try:
+                yield
+            finally:
+                self.repo_dir = original
+
+    def set_gitignore(self, patterns: list[str]) -> None:
         """Write a .gitignore containing the given deny patterns."""
         gitignore_path = os.path.join(self.repo_dir, ".gitignore")
         # Only write if the file does not already exist (respect user customisation)

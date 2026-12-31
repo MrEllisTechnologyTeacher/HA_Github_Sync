@@ -9,7 +9,6 @@ import fnmatch
 import logging
 import os
 import re
-import subprocess
 from typing import List, Tuple
 
 logger = logging.getLogger("ha_github_sync.validator")
@@ -33,7 +32,7 @@ try:
             return loader.construct_mapping(node)
         return None
 
-    _HaSafeLoader.add_multi_constructor("!", _construct_ha_tag)  # type: ignore[no-untyped-call]
+    _HaSafeLoader.add_multi_constructor("!", _construct_ha_tag)
 except ImportError:
     HAS_YAML = False
     logger.warning("PyYAML not available – YAML syntax validation disabled")
@@ -97,6 +96,11 @@ class Validator:
 
     def is_path_allowed(self, rel_path: str) -> bool:
         """Return True when *rel_path* is permitted under current rules."""
+        if any(part in ("", ".", "..", ".git") for part in rel_path.split("/")):
+            return False
+        if any(part in (".storage", ".cloud", "secrets.yaml", "secrets.yml",
+                        "known_devices.yaml") for part in rel_path.split("/")):
+            return False
         # Deny wins over allow
         if self._matches_any(rel_path, self.deny_paths):
             return False
@@ -131,13 +135,13 @@ class Validator:
     def check_yaml_syntax(self, file_path: str) -> Tuple[bool, str]:
         """Return (is_valid, message)."""
         if not HAS_YAML:
-            return True, "skipped (PyYAML not available)"
+            return False, "PyYAML missing"
         try:
             with open(file_path, "r", encoding="utf-8") as fh:
                 _yaml.load(fh.read(), Loader=_HaSafeLoader)
             return True, "ok"
-        except _yaml.YAMLError as exc:
-            return False, str(exc)
+        except _yaml.YAMLError:
+            return False, "unparseable YAML"
         except OSError as exc:
             return False, f"read error: {exc}"
 
@@ -162,61 +166,19 @@ class Validator:
         return warnings
 
     # ------------------------------------------------------------------
-    # Whole-repo validation
-    # ------------------------------------------------------------------
-
-    def validate_repo_files(
-        self, repo_dir: str
-    ) -> Tuple[bool, List[str], List[str]]:
-        """
-        Walk *repo_dir* and validate every tracked YAML file.
-
-        Returns (is_valid, errors, warnings).
-        """
-        errors: List[str] = []
-        warnings: List[str] = []
-
-        for root, dirs, files in os.walk(repo_dir):
-            dirs[:] = [d for d in dirs if d != ".git"]
-
-            for fname in files:
-                fpath = os.path.join(root, fname)
-                rel = os.path.relpath(fpath, repo_dir)
-
-                if fname.endswith((".yaml", ".yml")):
-                    ok, msg = self.check_yaml_syntax(fpath)
-                    if not ok:
-                        errors.append(f"YAML syntax error in {rel}: {msg}")
-
-                    warnings.extend(self.scan_for_secrets(fpath))
-
-        return len(errors) == 0, errors, warnings
-
-    # ------------------------------------------------------------------
-    # Optional HA config check
-    # ------------------------------------------------------------------
-
-    def try_ha_config_check(self, config_dir: str) -> Tuple[bool, str]:
-        """
-        Attempt to run the Home Assistant config check script.
-
-        Returns (is_valid, output).  Falls back gracefully if the HA
-        runtime is not present in the container.
-        """
-        candidates = [
-            ["hass", "--script", "check_config", "--config", config_dir],
-            ["python3", "-m", "homeassistant", "--script", "check_config",
-             "--config", config_dir],
-        ]
-        for cmd in candidates:
-            try:
-                result = subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=60
-                )
-                if result.returncode == 0:
-                    return True, result.stdout
-                return False, (result.stderr or result.stdout).strip()
-            except (FileNotFoundError, subprocess.TimeoutExpired):
-                continue
-
-        return True, "HA config check binary not available – skipping"
+    # Only inspect files in the proposed change, including pending exports.
+    # Never include source text in error messages.
+    def check_file(self, path: str, validate_yaml: bool) -> None:
+        if path.endswith((".yaml", ".yml")):
+            if validate_yaml:
+                ok, msg = self.check_yaml_syntax(path)
+                if not ok:
+                    raise ValueError(f"YAML validation failed for {os.path.basename(path)}: {msg}")
+            findings = self.scan_for_secrets(path)
+            if findings:
+                raise ValueError(findings[0])
+        else:
+            with open(path, "rb") as stream:
+                for line in stream:
+                    if re.search(rb"ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{36}", line):
+                        raise ValueError(f"Possible GitHub credential in {os.path.basename(path)}")

@@ -7,6 +7,8 @@ from typing import List
 
 OPTIONS_FILE = "/data/options.json"
 
+DEFAULT_INBOUND_PATHS = ["automations.yaml", "scripts.yaml", "scenes.yaml"]
+
 DEFAULT_INCLUDE_PATHS = [
     "automations.yaml",
     "scripts.yaml",
@@ -43,7 +45,7 @@ DEFAULT_EXCLUDE_PATHS = [
 @dataclass
 class SyncConfig:
     github_repo: str
-    github_token: str
+    github_token: str = field(repr=False)
     branch: str = "main"
     commit_author_name: str = "HA GitHub Sync"
     commit_author_email: str = "ha-sync@localhost"
@@ -53,6 +55,7 @@ class SyncConfig:
     validate_on_sync: bool = True
     include_paths: List[str] = field(default_factory=lambda: list(DEFAULT_INCLUDE_PATHS))
     exclude_paths: List[str] = field(default_factory=lambda: list(DEFAULT_EXCLUDE_PATHS))
+    inbound_paths: list[str] = field(default_factory=lambda: DEFAULT_INBOUND_PATHS.copy())
 
 
 def load_config() -> SyncConfig:
@@ -87,6 +90,7 @@ def load_config() -> SyncConfig:
 
     return SyncConfig(
         github_repo=github_repo,
+        inbound_paths=opts.get("inbound_paths", DEFAULT_INBOUND_PATHS),
         github_token=github_token,
         branch=opts.get("branch", "main") or "main",
         commit_author_name=(

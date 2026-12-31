@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.6] - unreleased
+
+- Protect previews, retry unpublished commits, and stop on conflicting edits or removals.
+- Recover interrupted imports and verify replacements before advancing the checkout.
+- Restrict imports to automation, script and scene YAML by default. Review `inbound_paths` on upgrade.
+- Remove credentials from Git remotes, block suspected secrets and report the installed version.
+
 ## [0.1.5] - unreleased
 
 ### Changed
