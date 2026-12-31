@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.8] - unreleased
+
+- Clear stale conflict reports after a successful sync with no changes.
+
 ## [0.1.7] - unreleased
 
 - Accept status, validation, preview, export, import and sync requests over Supervisor stdin.

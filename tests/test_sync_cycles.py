@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ha-github-sync"))
-from sync import sync_engine, transaction  # noqa: E402
+from sync import main, status, sync_engine, transaction  # noqa: E402
 from sync.git_ops import GitError, GitOps  # noqa: E402
 from sync.validator import Validator  # noqa: E402
 
@@ -76,6 +76,46 @@ class SyncCycleTests(unittest.TestCase):
         self.cycle()
         for name in self.paths:
             self.assertEqual((self.ha / name).read_text(), "value: new\n")
+
+    def run_command(self, command: str = "sync") -> dict[str, object]:
+        root = self.repo.parent
+        with patch.object(main, "LOCK_FILE", str(root / "lock")), \
+                patch.object(status, "STATUS_FILE", str(root / "status.json")), \
+                patch.object(self.git, "init_or_clone", return_value=False):
+            self.engine.status = status.StatusTracker()
+            main._execute(self.engine, command)
+            return status.StatusTracker().data
+
+    def test_idle_sync_clears_resolved_conflict_after_restart(self) -> None:
+        path = self.ha / self.paths[0]
+        path.unlink()
+        self.assertTrue(self.run_command()["conflict_state"])
+        path.write_text("value: old\n")
+        self.assertTrue(self.run_command("dry_run")["conflict_state"])
+        self.assertTrue(self.run_command("import")["conflict_state"])
+        result = self.run_command()
+        self.assertEqual(result["apply_result"], "no_changes")
+        self.assertFalse(result["conflict_state"])
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["last_success"], result["last_sync"])
+        self.assertIsNone(result.get("last_export"))
+        self.assertIsNone(result.get("last_import"))
+
+    def test_idle_sync_preserves_previous_transfer(self) -> None:
+        (self.ha / self.paths[0]).write_text("value: local\n")
+        published = self.run_command()
+        self.assertEqual(published["apply_result"], "published")
+        idle = self.run_command()
+        self.assertEqual(idle["apply_result"], "no_changes")
+        self.assertEqual(idle["last_export"], published["last_export"])
+        self.assertEqual(idle["last_commit"], published["last_commit"])
+        self.assertEqual(idle["changed_files"], [])
+
+    def test_idle_outbound_does_not_hide_import_result(self) -> None:
+        self.publish("new")
+        self.assertEqual(self.run_command()["apply_result"], "applied")
+        self.publish("removed", remove_first=True)
+        self.assertEqual(self.run_command()["apply_result"], "import_failed")
 
     def test_preview_must_not_consume_or_reverse_pending_changes(self) -> None:
         self.publish("new")
