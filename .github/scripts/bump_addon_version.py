@@ -37,7 +37,7 @@ def write_module_version(new_version: str) -> None:
     if not MODULE_RE.search(content):
         raise RuntimeError("Could not find APP_VERSION in ha-github-sync/sync/version.py")
     updated = MODULE_RE.sub(rf'\g<1>{new_version}\g<5>', content, count=1)
-    VERSION_MODULE_PATH.write_text(updated, encoding="utf-8")
+    VERSION_MODULE_PATH.write_text(updated.rstrip("\n") + "\n", encoding="utf-8")
 
 
 def prepend_changelog_unreleased(old_version: str, new_version: str) -> None:
