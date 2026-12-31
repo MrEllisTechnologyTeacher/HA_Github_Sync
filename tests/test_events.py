@@ -137,3 +137,15 @@ class SignedPushTests(unittest.TestCase):
         changes.due = 0
         self.assertTrue(changes.ready())
         self.assertFalse(changes.ready())
+
+
+class ExampleTests(unittest.TestCase):
+    def test_notification_examples_parse(self):
+        import subprocess
+        import yaml
+        base = Path(__file__).resolve().parents[1]
+        workflow = base / "ha-config-template" / events.WORKFLOW
+        job = yaml.safe_load(workflow.read_text())["jobs"]["notify"]
+        subprocess.run(["bash", "-n"], input=job["steps"][0]["run"], text=True, check=True)
+        relay = yaml.safe_load((base / "ha-github-sync/examples/signed-push.yaml").read_text())
+        self.assertEqual(list(relay["actions"][0]["data"]["input"]), ["proof"])
