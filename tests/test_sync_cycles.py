@@ -317,3 +317,45 @@ class SyncCycleTests(unittest.TestCase):
         self.assertTrue(self.engine.run_outbound()[0])
         self.assertEqual(self.remote_value(self.paths[1]), "value: blocked\n")
         self.assertEqual((self.ha / self.paths[0]).read_text(), "value: old\n")
+
+    def test_remote_rewind_does_not_republish_old_tip(self) -> None:
+        before = self.git.current_commit()
+        self.publish("upstream")
+        self.cycle()
+        self.git._run(["update-ref", "refs/heads/main", before], cwd=str(self.remote))
+        for _ in range(2):
+            self.assertFalse(self.engine.run_outbound()[0])
+            self.assertEqual(self.remote_value(self.paths[0]), "value: old\n")
+
+    def test_recovery_rejects_a_missing_original(self) -> None:
+        self.publish("new")
+        with patch.object(self.git, "fast_forward_merge", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.engine.run_inbound()
+        journal = self.engine.transaction.journal
+        (journal / "old" / self.paths[0]).unlink()
+        self.assertFalse(self.engine.run_outbound()[0])
+        self.assertTrue(journal.exists())
+        for name in self.paths:
+            self.assertEqual((self.ha / name).read_text(), "value: new\n")
+
+    def test_new_file_removed_on_merge_failure(self) -> None:
+        name = "scenes.yaml"
+        self.paths.append(name)
+        self.publish("new")
+        with patch.object(self.git, "fast_forward_merge", side_effect=GitError("merge failed")):
+            self.assertFalse(self.engine.run_inbound()[0])
+        self.assertFalse((self.ha / name).exists())
+        self.cycle()
+        self.assertEqual((self.ha / name).read_text(), "value: new\n")
+
+    def test_runtime_helper_is_scoped_to_expected_repository(self) -> None:
+        def ask(repo: str) -> str:
+            result = self.git._run(
+                ["credential", "fill"], check=False, env_extra=self.git._auth(),
+                stdin=f"protocol=https\nhost=example.invalid\npath={repo}\n\n",
+            )
+            return result.stdout
+        self.assertIn("password=unused", ask("unused"))
+        self.assertNotIn("password=unused", ask("elsewhere"))
+        self.assertNotIn("unused", self.git._redact("failure: unused"))

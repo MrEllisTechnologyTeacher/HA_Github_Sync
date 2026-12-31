@@ -246,7 +246,19 @@ class GitOps:
         logger.info("%s to %s (branch: %s)", verb, self.url, self.branch)
 
     def fetch(self) -> None:
-        self._run(["fetch", "--prune", "origin"], env_extra=self._auth())
+        # Never reinterpret a remote deletion or rewind as a failed local push.
+        before = self.revision(self.upstream)
+        if before:
+            self._run(["fetch", "--refmap=", "origin", f"refs/heads/{self.branch}"],
+                      env_extra=self._auth())
+            current = self.revision("FETCH_HEAD")
+            if not current or self._run(
+                ["merge-base", "--is-ancestor", before, current], check=False
+            ).returncode:
+                raise GitError("Remote history changed. Review required before sync.")
+            self._run(["update-ref", self.upstream, current])
+        else:
+            self._run(["fetch", "origin"], env_extra=self._auth())
 
     def fast_forward_merge(self) -> None:
         """Merge the remote branch into the local branch using fast-forward only."""

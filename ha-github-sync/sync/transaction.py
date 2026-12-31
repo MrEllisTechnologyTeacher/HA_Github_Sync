@@ -66,6 +66,12 @@ class ImportTransaction:
         head = self.git.current_commit()
         if head not in (info["base"], info["target"]):
             raise Conflict("Unexpected revision during import recovery")
+        # A lost snapshot must never be mistaken for a newly created live file.
+        for name in info["paths"]:
+            original = checked(self.journal / "old", name)
+            staged = checked(self.journal / "new", name)
+            if not staged.is_file() or original.is_file() != (name in info["existing"]):
+                raise Conflict(f"Incomplete recovery data: {name}")
         for name in reversed(info["paths"]):
             live = checked(self.root, name)
             original = checked(self.journal / "old", name)
@@ -89,15 +95,19 @@ class ImportTransaction:
         with tempfile.TemporaryDirectory(dir=self.journal.parent) as temp:
             plan = Path(temp) / "plan"
             plan.mkdir(mode=0o700)
+            existing = []
             for name in paths:
                 live = checked(self.root, name)
                 if not matches(live, checked(repo, name)):
                     raise Conflict(f"Home Assistant changed during import: {name}")
                 if live.exists():
+                    existing.append(name)
                     replace_file(live, checked(plan / "old", name))
+                    if not matches(checked(plan / "old", name), checked(repo, name)):
+                        raise Conflict(f"File changed while saving original: {name}")
                 replace_file(checked(candidate, name), checked(plan / "new", name))
             (plan / "plan.json").write_text(json.dumps({
-                "paths": paths, "base": base, "target": target,
+                "paths": paths, "existing": existing, "base": base, "target": target,
             }))
             plan.rename(self.journal)
 

@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import tempfile
 from datetime import datetime, timezone
 from typing import List, Optional, cast
 
@@ -43,8 +44,11 @@ class StatusTracker:
 
     def save(self) -> None:
         try:
-            with open(STATUS_FILE, "w", encoding="utf-8") as f:
+            with tempfile.NamedTemporaryFile(
+                mode="w", dir=os.path.dirname(STATUS_FILE), encoding="utf-8", delete=False,
+            ) as f:
                 json.dump(self._data, f, indent=2, default=str)
+            os.replace(f.name, STATUS_FILE)
         except Exception as exc:
             logger.warning("Could not write status file: %s", exc)
 
@@ -58,6 +62,7 @@ class StatusTracker:
 
     def set_error(self, error: str) -> None:
         self._data["errors"] = [error]
+        self._data["apply_result"] = "startup_failed"
         self.save()
 
     def record_sync(
@@ -73,9 +78,14 @@ class StatusTracker:
         unmatched_paths: Optional[List[str]] = None,
         skipped_paths: Optional[List[str]] = None,
     ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        if apply_result in ("published", "applied"):
+            key = "last_export" if apply_result == "published" else "last_import"
+            self._data[key] = now
+            self._data["last_success"] = now
         self._data.update(
             {
-                "last_sync": datetime.now(timezone.utc).isoformat(),
+                "last_sync": now,
                 "last_commit": commit,
                 "last_commit_message": message,
                 "changed_files": changed_files,

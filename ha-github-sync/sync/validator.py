@@ -3,7 +3,7 @@ Validation helpers:
   - path allow/deny filtering
   - YAML syntax checking
   - basic secret scanning
-  - optional Home Assistant config check
+  - static validation without running Home Assistant
 """
 import fnmatch
 import logging
@@ -35,7 +35,7 @@ try:
     _HaSafeLoader.add_multi_constructor("!", _construct_ha_tag)
 except ImportError:
     HAS_YAML = False
-    logger.warning("PyYAML not available – YAML syntax validation disabled")
+    logger.warning("PyYAML unavailable. Required YAML checks will fail.")
 
 # -------------------------------------------------------------------
 # Paths that are ALWAYS excluded regardless of user configuration.
