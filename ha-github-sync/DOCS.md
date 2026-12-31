@@ -141,3 +141,43 @@ live startup and provides the GitHub token to Git through a temporary
 credential helper. Keep backup copies of old app data private and rotate
 any previously exposed credentials. Secret detection is heuristic. Use
 `!secret` for sensitive values and keep the config repository private.
+
+## On-demand commands
+
+On Home Assistant OS an administrator can send a request to the running
+app with [Write data to app stdin](https://www.home-assistant.io/actions/hassio.app_stdin/).
+Use the app slug from the installation page, including its repository prefix.
+The example slug below is a placeholder. Start with a status request.
+
+```yaml
+action: hassio.app_stdin
+data:
+  app: replace_with_installed_app_slug
+  input:
+    command: status
+```
+
+| Command | Behavior |
+| --- | --- |
+| `status` | Log the mode, configured preview flag, last result, conflict flag and last successful export/import times. |
+| `validate` | Inspect local managed files for YAML syntax and possible credentials without using Git or contacting the remote. |
+| `dry_run` | Preview one cycle in the configured mode, leaving checkout, configuration and remote unchanged. |
+| `export` | Check for conflicts and export to the configured branch only. |
+| `import` | Check and apply eligible upstream changes without exporting. Requires bidirectional mode. |
+| `sync` | Run the scheduled operation now, preserving the existing schedule. |
+
+Send one JSON object per request. The only accepted key is `command`.
+There are no overrides for branch, paths, credentials or dry-run settings.
+If the app has dry run enabled, write commands remain previews.
+Requests run sequentially. A scheduled cycle still runs on startup and at
+the configured interval. A one-time preview does not suspend that schedule.
+
+Delivery and completion are separate. Check the app log for the result
+before issuing a dependent command. Status and validation are local.
+The write action does not return file contents or a synchronous result.
+For an MCP client, use the Home Assistant action tool and then read the
+app log if both capabilities are exposed. No new network listener is needed.
+
+After a successful import, run Home Assistant's own configuration check,
+inspect errors, then reload only the relevant domain if the check passes.
+The app never runs arbitrary commands, reloads integrations or restarts Core.
