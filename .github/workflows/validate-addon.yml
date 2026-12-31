@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "ha-github-sync/**"
+      - "tests/**"
       - ".github/workflows/validate-addon.yml"
   pull_request:
     paths:
       - "ha-github-sync/**"
+      - "tests/**"
       - ".github/workflows/validate-addon.yml"
 
 jobs:
@@ -90,9 +92,4 @@ jobs:
         run: pip install pyyaml pytest
 
       - name: Run tests
-        run: |
-          if [ -d "tests/" ]; then
-            pytest tests/ -v
-          else
-            echo "No tests directory yet – skipping"
-          fi
+        run: python -m pytest tests/ -v
