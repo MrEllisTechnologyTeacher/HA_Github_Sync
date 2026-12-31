@@ -104,6 +104,7 @@ def _execute(engine: SyncEngine, command: str) -> None:
             logger.info("Local checks passed files=%d ha_config_check=not_run", checked)
             return
         git = engine.git
+        records_before = engine.status.record_count
         with git.preview(engine.dry_run):
             git.init_or_clone()
             git.checkout_branch()
@@ -122,6 +123,15 @@ def _execute(engine: SyncEngine, command: str) -> None:
                     return
                 logger.info("Inbound %s files=%d",
                             "preview" if engine.dry_run else "complete", len(files))
+        # Only a complete live cycle can resolve a stale conflict. Keep any
+        # more specific result, including retries or an import of skipped paths.
+        if (command == "sync" and not engine.dry_run
+                and engine.status.record_count == records_before):
+            engine.status.record_sync(
+                commit=None, message=None, changed_files=[], validation_result="not_run",
+                apply_result="no_changes", conflict_state=False, mode=engine.mode,
+                errors=[], unmatched_paths=engine.unmatched,
+            )
         logger.info("Completed command=%s preview=%s", command, engine.dry_run)
     except Exception as exc:
         logger.error("Command %s failed: %s", command, exc)

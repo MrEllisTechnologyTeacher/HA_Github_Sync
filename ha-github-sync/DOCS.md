@@ -134,7 +134,9 @@ unless you trust everyone who can write to the deployment branch.
 Inspect `/data/status.json` for the last operation, applied paths, skipped
 paths, conflicts, validation result and installed version. `yaml_only`
 indicates a syntax check. `ha_config_check` remains `not_run` until a
-Home Assistant validation integration is available.
+Home Assistant validation integration is available. A successful full live
+sync with nothing to transfer reports `no_changes` and clears stale errors.
+It updates `last_success` while preserving the previous transfer timestamps.
 
 Use a credential-free HTTPS URL. The add-on replaces legacy remote URLs on
 live startup and provides the GitHub token to Git through a temporary

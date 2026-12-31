@@ -17,6 +17,7 @@ class StatusTracker:
     """Reads and writes the addon status file."""
 
     def __init__(self) -> None:
+        self.record_count = 0
         self._data: dict[str, object] = {
             "addon_version": APP_VERSION,
             "mode": None,
@@ -79,10 +80,15 @@ class StatusTracker:
         skipped_paths: Optional[List[str]] = None,
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
+        self.record_count += 1
         if apply_result in ("published", "applied"):
             key = "last_export" if apply_result == "published" else "last_import"
             self._data[key] = now
+        if apply_result in ("published", "applied", "no_changes"):
             self._data["last_success"] = now
+        if apply_result == "no_changes":
+            commit = cast(Optional[str], self._data.get("last_commit"))
+            message = cast(Optional[str], self._data.get("last_commit_message"))
         self._data.update(
             {
                 "last_sync": now,
