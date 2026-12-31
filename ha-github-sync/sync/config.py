@@ -49,6 +49,8 @@ class SyncConfig:
     branch: str = "main"
     commit_author_name: str = "HA GitHub Sync"
     commit_author_email: str = "ha-sync@localhost"
+    watch_changes: bool = False
+    github_repository_id: str = ""
     sync_interval: int = 3600
     mode: str = "export"
     dry_run: bool = False
@@ -88,7 +90,13 @@ def load_config() -> SyncConfig:
     if mode not in ("export", "bidirectional"):
         raise ValueError(f"Invalid mode '{mode}'. Must be 'export' or 'bidirectional'.")
 
+    repository_id = str(opts.get("github_repository_id") or "").strip()
+    if repository_id and not (repository_id.isascii() and repository_id.isdecimal()):
+        raise ValueError("github_repository_id must be a numeric repository ID")
+
     return SyncConfig(
+        watch_changes=bool(opts.get("watch_changes", False)),
+        github_repository_id=repository_id,
         github_repo=github_repo,
         inbound_paths=opts.get("inbound_paths", DEFAULT_INBOUND_PATHS),
         github_token=github_token,

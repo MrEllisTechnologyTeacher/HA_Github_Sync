@@ -30,7 +30,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install linting tools
-        run: pip install flake8 mypy pyyaml types-PyYAML
+        run: pip install flake8 mypy types-PyYAML -r ha-github-sync/requirements.txt
 
       - name: flake8
         run: |
@@ -89,7 +89,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install pyyaml pytest
+        run: pip install pytest -r ha-github-sync/requirements.txt
 
       - name: Run tests
         run: python -m pytest tests/ -v

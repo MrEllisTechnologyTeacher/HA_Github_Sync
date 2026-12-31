@@ -16,6 +16,7 @@ from typing import TextIO
 
 from .commands import COMMANDS, CommandReader, schedule
 from .config import load_config
+from .events import observing
 from .git_ops import GitOps
 from .status import StatusTracker
 from .sync_engine import SyncEngine
@@ -200,7 +201,8 @@ def main() -> None:
 
     logger.info("Ready – entering sync loop (interval=%ds)", config.sync_interval)
 
-    reader = CommandReader(sys.stdin.fileno())
-    schedule(reader, config.sync_interval, lambda name: _execute(engine, name),
-             lambda: _shutdown)
+    with observing(engine, config.watch_changes, config.github_repository_id) as events:
+        reader = CommandReader(sys.stdin.fileno(), events.push if events else None)
+        schedule(reader, config.sync_interval, lambda name: _execute(engine, name),
+                 lambda: _shutdown, events.ready if events else None)
     logger.info("HA GitHub Sync stopped")
