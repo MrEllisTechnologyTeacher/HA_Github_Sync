@@ -10,7 +10,8 @@ RUN apk add --no-cache \
     && rm -rf /var/cache/apk/*
 
 # Install Python deps in the active runtime interpreter
-RUN pip install --no-cache-dir PyYAML
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 # Copy the sync package into the container as a proper Python package
 COPY sync/ /opt/ha-github-sync/ha_github_sync/

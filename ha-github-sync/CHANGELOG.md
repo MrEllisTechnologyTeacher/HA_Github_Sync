@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.0] - unreleased
+
+- Add opt-in local file watching and GitHub Actions signed push notifications.
+- Keep manual commands, startup checks and configurable fallback syncs.
+
 ## [0.1.8] - unreleased
 
 - Clear stale conflict reports after a successful sync with no changes.

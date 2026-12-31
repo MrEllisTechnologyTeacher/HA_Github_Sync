@@ -7,7 +7,7 @@ enabling agentic editing with GitHub Copilot.
 
 HA GitHub Sync is a Home Assistant Add-on that:
 
-- **Exports** selected config files from your HA instance to a GitHub repository on a configurable schedule.
+- **Exports** selected config files from your HA instance to a GitHub repository on file changes or on a configurable schedule.
 - **Optionally imports** changes merged into GitHub back into your running HA config *(bidirectional mode)*.
 - Acts as the bridge between your live Home Assistant environment and a GitHub repository that GitHub Copilot can read, edit, and submit pull requests against.
 
@@ -29,7 +29,7 @@ HA GitHub Sync is a Home Assistant Add-on that:
 ## Versioning
 
 Addon versioning is automated on `main`. Every push that changes addon files
-triggers a patch bump and creates a matching git tag (for example `v0.1.1`).
+triggers a patch bump unless the changelog announces the next minor version.
 
 ## Configuration
 
@@ -40,7 +40,9 @@ triggers a patch bump and creates a matching git tag (for example `v0.1.1`).
 | `branch` | `main` | Branch to commit to and pull from |
 | `commit_author_name` | `HA GitHub Sync` | Git commit author name |
 | `commit_author_email` | `ha-sync@localhost` | Git commit author email |
-| `sync_interval` | `3600` | Seconds between automatic sync cycles (60–86400) |
+| `watch_changes` | `false` | Watch managed local files and batch saves over a 30-second quiet period |
+| `github_repository_id` | empty | Numeric GitHub repository ID as text. Enables signed push notifications in bidirectional mode with the relay below |
+| `sync_interval` | `3600` | Startup and fallback timer in seconds (60–86400). Use 86400 for a daily check after verifying notifications |
 | `mode` | `export` | `export` – push HA → GitHub only. `bidirectional` – also apply GitHub → HA |
 | `dry_run` | `false` | Preview in a disposable copy. Only diagnostic status and logs persist |
 | `validate_on_sync` | `true` | Check YAML syntax. Credential checks always run |
@@ -144,6 +146,44 @@ credential helper. Keep backup copies of old app data private and rotate
 any previously exposed credentials. Secret detection is heuristic. Use
 `!secret` for sensitive values and keep the config repository private.
 
+## Event-driven sync
+
+These triggers are optional. The timer and manual commands remain active.
+Start with the existing interval. Enable `watch_changes` in the app settings.
+The observer watches the config tree, filters to managed paths and coalesces
+changes for 30 seconds (at most two minutes per batch). Local files that
+already match the checkout after an import do not trigger a second sync.
+
+For GitHub-to-HA notifications use a private GitHub.com repo, an externally
+reachable HTTPS Home Assistant URL and bidirectional mode.
+
+1. Set `github_repository_id` to the numeric ID for your config repo. Save
+   and restart the app. Check the log for both startup messages.
+2. Create a Home Assistant automation from [the relay](examples/signed-push.yaml).
+   Use the full installed app slug and a unique random webhook ID. Use a
+   local `!secret` reference for the ID where supported. Keep the webhook
+   URL private. Leave the fixed proof-only input and trace settings intact.
+3. Set the config repository Actions secret `HA_SYNC_URL` to the complete
+   HTTPS webhook URL with the path `/api/webhook/<id>`. Do not put an HA
+   access token or a GitHub personal access token in the workflow.
+4. Install [the workflow](../ha-config-template/.github/workflows/ha-sync-notify.yml)
+   as `.github/workflows/ha-sync-notify.yml` in the config repository.
+   Set the push filter to the synchronized branch. The workflow only requests
+   a short-lived GitHub OIDC proof. The app verifies the GitHub signature,
+   audience, expiry, repository ID and name, push event, branch and workflow
+   path. Duplicate token IDs are suppressed in memory. The notification is
+   only a wake-up signal. All content comes from the configured Git remote.
+5. Verify a local edit and a push in the app log before changing
+   `sync_interval` to 86400. An HTTP success alone does not confirm delivery.
+   Startup and the daily check cover missed events or failed Actions runs.
+   To revert, restore the old interval, turn off watching, clear the repository
+   ID and disable the relay and workflow.
+
+Exports with the app's standard commit prefix skip the notification job.
+A push already at the checked-out revision also skips sync. Files outside
+the import allowlist retain the same restrictions. Imported changes still
+require appropriate Home Assistant validation and reload.
+
 ## On-demand commands
 
 On Home Assistant OS an administrator can send a request to the running
@@ -168,7 +208,8 @@ data:
 | `import` | Check and apply eligible upstream changes without exporting. Requires bidirectional mode. |
 | `sync` | Run the scheduled operation now, preserving the existing schedule. |
 
-Send one JSON object per request. The only accepted key is `command`.
+Send one JSON object per request. The only manual request key is `command`.
+The signed relay accepts a separate proof-only envelope.
 There are no overrides for branch, paths, credentials or dry-run settings.
 If the app has dry run enabled, write commands remain previews.
 Requests run sequentially. A scheduled cycle still runs on startup and at

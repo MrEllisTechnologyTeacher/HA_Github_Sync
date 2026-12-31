@@ -64,7 +64,11 @@ def main() -> None:
         raise RuntimeError("Could not parse current version in config.yaml")
 
     current = (int(match.group(2)), int(match.group(3)), int(match.group(4)))
-    bumped = bump_patch(current)
+    # A prepared minor release takes precedence over the usual patch bump.
+    minor = (current[0], current[1] + 1, 0)
+    marker = "## [{}.{}.{}] - unreleased".format(*minor)
+    notes = CHANGELOG_PATH.read_text(encoding="utf-8").splitlines()
+    bumped = minor if marker in notes else bump_patch(current)
     old_version = ".".join(str(p) for p in current)
     new_version = ".".join(str(p) for p in bumped)
 

@@ -1,0 +1,30 @@
+name: Notify HA GitHub Sync
+on:
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write
+
+jobs:
+  notify:
+    if: ${{ !startsWith(github.event.head_commit.message, 'chore: sync HA config (') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Deliver a signed push notification
+        env:
+          WEBHOOK: ${{ secrets.HA_SYNC_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$WEBHOOK" == https://*/api/webhook/* ]] || { echo 'Check HA_SYNC_URL'; exit 1; }
+          proof=$(curl --fail --silent --show-error --max-time 15 --retry 2 \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=ha-github-sync-$GITHUB_REPOSITORY_ID" |
+            jq -er '.value | select(type == "string" and length > 0)')
+          echo "::add-mask::$proof"
+          jq -nc --arg proof "$proof" '{proof: $proof}' |
+            curl --silent --show-error --fail --max-time 15 --retry 2 --retry-all-errors \
+              --proto '=https' -H 'Content-Type: application/json' --data-binary @- \
+              --output /dev/null "$WEBHOOK"
