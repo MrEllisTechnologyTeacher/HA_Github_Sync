@@ -120,6 +120,15 @@ class SyncEngine:
         for name in paths:
             self.validator.check_file(str(checked(directory, name)), self.validate_on_sync)
 
+    def validate_local(self) -> int:
+        """Always check local YAML and credentials without contacting the remote."""
+        local = sorted(self._local())
+        if not local:
+            raise Conflict("No local files matched the configured paths")
+        for name in local:
+            self.validator.check_file(str(checked(self.root, name)), True)
+        return len(local)
+
     def _retry(self) -> None:
         # Validate a pending commit even when /config has not changed since a failed push.
         upstream = self.git.revision(self.git.upstream)

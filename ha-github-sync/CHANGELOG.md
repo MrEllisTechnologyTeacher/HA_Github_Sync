@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.7] - unreleased
+
+- Accept status, validation, preview, export, import and sync requests over Supervisor stdin.
+- Preserve the version module newline during release builds.
+
 ## [0.1.6] - unreleased
 
 - Protect previews, retry unpublished commits, and stop on conflicting edits or removals.

@@ -11,10 +11,10 @@ import fcntl
 import logging
 import signal
 import sys
-import time
 from types import FrameType
 from typing import TextIO
 
+from .commands import COMMANDS, CommandReader, schedule
 from .config import load_config
 from .git_ops import GitOps
 from .status import StatusTracker
@@ -76,37 +76,59 @@ def _release_lock() -> None:
 # Single sync cycle
 # ------------------------------------------------------------------
 
-def _run_sync_cycle(engine: SyncEngine, mode: str) -> None:
-    logger.info("=== Sync cycle start (mode=%s) ===", mode)
+def _execute(engine: SyncEngine, command: str) -> None:
+    """Use the same lock, branch, mode and validation policy for every entry point."""
+    if command not in COMMANDS:
+        logger.warning("Unknown command")
+        return
+    if command == "status":
+        info = engine.status.data
+        logger.info("Status mode=%s dry_run=%s result=%s conflict=%s export=%s import=%s",
+                    engine.mode, engine.dry_run, info.get("apply_result"),
+                    info.get("conflict_state"), info.get("last_export"),
+                    info.get("last_import"))
+        return
+    if command == "import" and engine.mode != "bidirectional":
+        logger.warning("Import refused in export mode")
+        return
+    if not _acquire_lock():
+        logger.warning("Sync already running, request skipped")
+        return
 
-    if mode in ("export", "bidirectional"):
-        success, commit, changed, errors = engine.run_outbound()
-        if success:
-            if engine.dry_run:
-                logger.info("Outbound preview: %d changed files", len(changed))
-            elif commit:
-                logger.info(
-                    "Outbound complete – commit=%s files=%d", commit[:8], len(changed)
-                )
-            else:
-                logger.info("Outbound complete – no changes")
-        else:
-            logger.error("Outbound failed: %s", errors)
+    configured_preview = engine.dry_run
+    engine.dry_run = configured_preview or command in ("dry_run", "validate")
+    logger.info("Starting command=%s preview=%s", command, engine.dry_run)
+    try:
+        if command == "validate":
+            checked = engine.validate_local()
+            logger.info("Local checks passed files=%d ha_config_check=not_run", checked)
             return
-
-    if mode == "bidirectional":
-        success, changed, errors = engine.run_inbound()
-        if success:
-            if engine.dry_run:
-                logger.info("Inbound preview: %d changed files", len(changed))
-            elif changed:
-                logger.info("Inbound complete – files=%d", len(changed))
-            else:
-                logger.info("Inbound complete – no changes")
-        else:
-            logger.error("Inbound failed: %s", errors)
-
-    logger.info("=== Sync cycle end ===")
+        git = engine.git
+        with git.preview(engine.dry_run):
+            git.init_or_clone()
+            git.checkout_branch()
+            if command != "import":
+                success, commit, files, errors = engine.run_outbound()
+                if not success:
+                    logger.error("Outbound failed: %s", errors)
+                    return
+                logger.info("Outbound %s files=%d commit=%s",
+                            "preview" if engine.dry_run else "complete",
+                            len(files), commit[:8] if commit else "-")
+            if command != "export" and engine.mode == "bidirectional":
+                success, files, errors = engine.run_inbound()
+                if not success:
+                    logger.error("Inbound failed: %s", errors)
+                    return
+                logger.info("Inbound %s files=%d",
+                            "preview" if engine.dry_run else "complete", len(files))
+        logger.info("Completed command=%s preview=%s", command, engine.dry_run)
+    except Exception as exc:
+        logger.error("Command %s failed: %s", command, exc)
+        engine.status.set_error(str(exc))
+    finally:
+        engine.dry_run = configured_preview
+        _release_lock()
 
 
 # ------------------------------------------------------------------
@@ -168,30 +190,7 @@ def main() -> None:
 
     logger.info("Ready – entering sync loop (interval=%ds)", config.sync_interval)
 
-    # ---- Main sync loop ---------------------------------------------
-    last_sync_time: float = -float("inf")
-    while not _shutdown:
-        now = time.monotonic()
-        if now - last_sync_time >= config.sync_interval:
-            if _acquire_lock():
-                try:
-                    with git.preview(config.dry_run):
-                        git.init_or_clone()
-                        git.checkout_branch()
-                        _run_sync_cycle(engine, config.mode)
-                except Exception as exc:
-                    logger.error("Sync could not start: %s", exc)
-                    status.set_error(str(exc))
-                finally:
-                    _release_lock()
-                    last_sync_time = time.monotonic()
-            else:
-                logger.warning("Sync already running, skipping cycle")
-
-        # Sleep in small increments so SIGTERM is handled quickly
-        for _ in range(10):
-            if _shutdown:
-                break
-            time.sleep(0.5)
-
+    reader = CommandReader(sys.stdin.fileno())
+    schedule(reader, config.sync_interval, lambda name: _execute(engine, name),
+             lambda: _shutdown)
     logger.info("HA GitHub Sync stopped")

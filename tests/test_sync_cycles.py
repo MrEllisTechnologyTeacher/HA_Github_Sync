@@ -359,3 +359,11 @@ class SyncCycleTests(unittest.TestCase):
         self.assertIn("password=unused", ask("unused"))
         self.assertNotIn("password=unused", ask("elsewhere"))
         self.assertNotIn("unused", self.git._redact("failure: unused"))
+
+    def test_local_validation_checks_yaml_even_when_sync_checks_disabled(self) -> None:
+        self.engine.validate_on_sync = False
+        self.assertEqual(self.engine.validate_local(), 2)
+        (self.ha / self.paths[0]).write_text("value: [\n")
+        with self.assertRaises(ValueError):
+            self.engine.validate_local()
+        self.assertTrue(self.git.clean())
